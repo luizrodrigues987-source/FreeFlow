@@ -83,6 +83,7 @@ DEFAULTS: dict = {
     "voice_commands": True,          # "new line" / "new paragraph" / "bullet point"
     "auto_lists": True,              # "one ..., two ..., three ..." becomes a numbered list
     "capitalize_first": True,
+    "self_corrections": True,        # "at 3, I mean 4" -> "at 4"; "scratch that" inside a dictation (by rule)
     "replacements": {},              # spoken phrase -> replacement text
     "polish": "auto",                # auto (local when available) | off | local | claude | openai
     "polish_style": "clean",         # clean | formal | casual | light

@@ -83,7 +83,8 @@ STYLE_HINTS = {
               "correct grammar, but the user's own words and meaning.",
     "casual": "Use a relaxed, conversational register suitable for chat messages; keep contractions and casual phrasing.",
     "light": "Change as little as possible: punctuation, capital letters, paragraph breaks and dropping filler sounds "
-             "only. Keep every word and the word order exactly as spoken.",
+             "only. Keep every word and the word order exactly as spoken; the one exception is a self-correction "
+             "(\"X, I mean Y\"), where only Y is written.",
 }
 STYLE_NAMES = {"clean": "As spoken, just cleaned", "casual": "Casual", "formal": "Formal",
                "light": "Light touch (punctuation only)"}
@@ -289,7 +290,28 @@ def changed_meaning(text: str, out: str, corrects: bool = False):
             return f"changed a name ({', '.join(sorted(missing))})"
     if text.rstrip().endswith("?") and "?" not in out:
         return "turned a question into a statement (an answer?)"
+    moved = _moved_words(text, out)
+    if len(moved) > max(1, 0.05 * n_out):       # a long dictation may have a phrase put where it belongs
+        # "to the left, or rather to the right" came back as "to the right, or rather to the left"
+        return f"moved words around ({', '.join(moved[:6])})"
     return None
+
+
+def _moved_words(text: str, out: str) -> list:
+    """Content words that are in both texts but not in the same order (a clean-up never reorders)."""
+    import difflib
+
+    def seq(s):
+        return [_stem(w) for w in re.findall(r"[a-z0-9']+", s.lower()) if w not in _STOP and w not in _FILLER_WORDS]
+    a, b = seq(text), seq(out)
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    from collections import Counter
+    a_left, b_left = Counter(a), Counter(b)
+    for block in sm.get_matching_blocks():
+        for w in a[block.a:block.a + block.size]:
+            a_left[w] -= 1
+            b_left[w] -= 1
+    return sorted((+a_left & +b_left).elements())
 
 
 _PERSONS = {
@@ -313,7 +335,8 @@ def _persons(s: str) -> set:
 
 _FILLER_WORDS = {"like", "yeah", "okay", "just", "really", "actually", "basically", "literally", "gonna", "kind", "sort"}
 # only unmistakable cues loosen the guards: a plain "sorry" is an apology, "actually" / "rather" ordinary words
-_SELF_CORRECTION = re.compile(r"\b(i mean|i meant|no wait|wait no|scratch that|make that|let me rephrase)\b|"
+_SELF_CORRECTION = re.compile(r"\b(i mean|i meant|no,? wait|wait,? no|actually,? no|no,? actually|scratch that|"
+                              r"strike that|make that|let me rephrase|or sorry|or rather|sorry,? not)\b|"
                               r",\s*(sorry|actually|rather)\s*,", re.IGNORECASE)
 
 

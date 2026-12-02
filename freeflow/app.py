@@ -29,7 +29,7 @@ from . import audioctl, autostart, focus, sounds, updater
 from .config import DATA_DIR, LAST_RECORDING_PATH, Config
 from .history import History
 from .hotkeys import HotkeyManager, pretty_combo
-from . import gamevocab
+from . import gamevocab, selfcorrect
 from .inject import inject_game_chat, inject_text, press_enter, send_backspaces, send_undo, wait_modifiers_released
 from .learning import Learner, sentence_similarity, splice_correction, split_correction, words as text_words
 from .editwatch import EditWatcher
@@ -954,6 +954,11 @@ class App:
             text = self._window_backup(job, engine, text, vocab, details)
         if text and game_vocab:
             text = gamevocab.correct_game_text(text)
+        if text and correction is None and self.cfg.get("self_corrections", True):
+            # "at 3, I mean 4" -> "at 4": by rule, before the text model (which gets these wrong)
+            text, fixes = selfcorrect.resolve(text)
+            for before, after in fixes:
+                log.info("Spoken correction applied: %r -> %r", before[-160:], after[-160:])
         if not text:
             if self.cfg.get("overlay", True):
                 self.ui(self.overlay.show, "info", "No speech detected", 1200)

@@ -28,6 +28,11 @@ MUST_REJECT = [
     ("Tell Mark we don't need the extra seats this quarter, and we can revisit pricing in January.",
      "Tell Mark we need the extra seats this quarter, and we can revisit pricing in January."),
     ("Let's meet on Thursday with Dana.", "Let's meet on Tuesday with Dana."),
+    # a correction it turned around (real outputs of the local model)
+    ("Move the header to the left, or rather to the right.", "Move the header to the right, or rather to the left."),
+    ("Send the proposal to Dana. Sorry, send it to Jake.", "Send the proposal to Jake. Sorry, send it to Dana."),
+    ("So the first step is to open the settings page and then click on the, scratch that, the first step is to restart the app.",
+     "The first step is to restart the app. Scratch that, the first step is to open the settings page and then click on the."),
 ]
 
 MUST_ACCEPT = [
@@ -44,6 +49,10 @@ MUST_ACCEPT = [
      "1. Finish the deck.\n2. Send the invoice to Mark."),
     ("I can't, I'm sorry, I'm going to the Rams game tonight.", "I can't, I'm sorry, I'm going to the Rams game tonight."),
     ("we do not need it", "We don't need it."),
+    # corrections the rules left for the model, resolved the right way
+    ("Let's meet on Tuesday. Actually, no, Wednesday works better.", "Let's meet on Wednesday."),
+    ("Add a new column called status, no wait, call it stage, and make it a dropdown.",
+     "Add a new column called stage, and make it a dropdown."),
 ]
 
 

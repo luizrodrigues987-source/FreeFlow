@@ -108,8 +108,15 @@ into whatever app has the cursor.
   a second time (about 0.3 s) with the page's word as a hint, and the word changes only if Whisper then
   writes it. "Christy" stays "Christy" on Kirsty's page, "update" never becomes "updater", and an
   ordinary word that was heard confidently is never touched. Settings > Transcription switches it off.
-- **Self-corrections**: "today is Wednesday, I mean Tuesday" comes out as "Today is Tuesday." (local
-  model; "actually" and "I mean" used as ordinary phrases are left alone).
+- **Self-corrections**: "I'll be there at 3, I mean 4 o'clock" comes out as "I'll be there at 4 o'clock."
+  This is done by rule (`freeflow/selfcorrect.py`), before and without the text model, so it also works
+  with the AI clean-up off. A cue ("I mean", "I meant", "no wait", "or rather", "or sorry", "sorry",
+  "no", "actually", "make that") only counts when the repair visibly lines up with what came before:
+  it repeats words ("to the left, or rather to the right"), a number, name or day replaces the last one
+  ("on Thursday. I mean Friday."), one or two words follow "I mean" ("blue, I mean green"), the repair
+  comes first ("for the class, or for the semester, I mean, ..."), or you say "not A, B". "I mean, it's
+  fine", "Sorry, I sent the wrong one" and anything else in doubt stays exactly as said. Settings >
+  Formatting switches it off.
 - **Learns how you speak**: corrections become rules. Right after a bad dictation, hold the hotkey and
   say "correction" followed by the right words ("correction: start localhost"): the wrong text is taken
   back (undo, if you have not typed since), the fix is inserted, and "loco host -> localhost" is learned.
@@ -134,7 +141,9 @@ into whatever app has the cursor.
   used) and lets you remove or add them; a rule you add there yourself is never second-guessed.
 - **"Scratch that"**: dictated on its own, it takes the last dictation back (undo), as long as you have
   not typed since, are still in the same window and it is less than three minutes old. A "scratch that"
-  inside a sentence ("Friday, scratch that, Monday") is a self-correction for the AI clean-up instead.
+  inside a dictation drops the sentence before it ("Tell him Friday. Scratch that. I will call him
+  myself."), keeping its lead-in when the repair re-uses a word ("This book is called Owala. Scratch
+  that. It's called Keyboard." becomes "This book is called Keyboard.").
 - **Copy last dictation** (tray menu): the last dictation goes on the clipboard again, for when it landed
   in the wrong place.
 - Tray icon, history, start-with-Windows, crash-safe unmuting.

@@ -111,6 +111,7 @@ SCENES = [
     (CLAUDE, "privacy laws are very loosely informed.", "Privacy laws are very loosely informed.", "paste", {}),
     (CLAUDE, "correction, enforced.", "Privacy laws are very loosely enforced.", "paste", {"undo": True}),
     (CLAUDE, "correction the call is at 3 not 2", "Correction the call is at 3 not 2", "paste", {}),
+    (CLAUDE, "I'll be there at 3, I mean 4 o'clock.", "I'll be there at 4 o'clock.", "paste", {}),   # by rule, no model
     (GONE, "see you there", None, "clipboard", {}),
     (CLAUDE, "hello there my friend", "Hello there my friend", "paste", {}),
     (CLAUDE, "Scratch that.", None, "scratch", {}),                      # takes "Hello there..." back

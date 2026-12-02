@@ -334,6 +334,7 @@ class SettingsWindow(tk.Toplevel):
         self._check(f, "remove_fillers", "Remove filler sounds (um, uh, hmm…)", r); r += 1
         self._check(f, "voice_commands", "Voice commands: say \"new line\" / \"new paragraph\" / \"bullet point\"", r); r += 1
         self._check(f, "auto_lists", "Turn spoken enumerations (\"one ..., two ..., three ...\") into numbered lists", r); r += 1
+        self._check(f, "self_corrections", "Apply spoken corrections (\"at 3, I mean 4\" becomes \"at 4\"; \"scratch that\" drops the sentence before it)", r); r += 1
         self._check(f, "capitalize_first", "Capitalise the first letter", r); r += 1
         self._check(f, "append_space", "Add a space after the inserted text", r); r += 1
         self._label(f, "Replacements", r)
