@@ -276,6 +276,123 @@ def capitalize_first(text: str) -> str:
     return text
 
 
+# --------------------------------------------------------------------------
+# Spoken punctuation: "yes, exclamation mark" -> "Yes!"
+# --------------------------------------------------------------------------
+_MARKS = {"question mark": "?", "exclamation point": "!", "exclamation mark": "!", "semicolon": ";",
+          "semi-colon": ";", "full stop": ".", "comma": ",", "colon": ":", "period": "."}
+_MARK_RE = re.compile(r"(?i)(?P<lead>[ \t]*[,;:.]?[ \t]*)(?<![\w'\-])(?P<w>question mark|exclamation point|"
+                      r"exclamation mark|semi-?colon|full stop|comma|colon|period)(?![\w\-])(?P<trail>[ \t]*[,.;:!?]*)")
+# "remove the comma", "add a question mark", "the trial period": the mark is being talked about
+_ABOUT_A_MARK = _DETERMINERS | {"add", "remove", "delete", "use", "missing", "extra", "of", "with", "without", "trial",
+                                "time", "grace", "second", "first", "last", "next", "after", "before", "and", "or",
+                                "called", "single", "double", "in"}
+
+
+def apply_spoken_punctuation(text: str) -> str:
+    """Punctuation said out loud becomes the mark - unless the sentence is about the mark ("remove the
+    comma") or the word is an ordinary noun ("the billing period", "we're not doing it, period")."""
+    if not _MARK_RE.search(text):
+        return text
+    out, pos, cap_next = [], 0, False
+    for m in _MARK_RE.finditer(text):
+        word = m.group("w").lower().replace("semi-colon", "semicolon")
+        before = text[:m.start()]
+        prev = re.findall(r"[A-Za-z']+", before[-40:])
+        punct_before = bool(re.search(r"[,;:.]", m.group("lead")))
+        keep = not prev                                         # nothing to punctuate
+        if not keep and not punct_before and prev[-1].lower() in _ABOUT_A_MARK:
+            keep = True
+        if not keep and word == "period":
+            # only an unmistakable command: at the end of a clause, not after a comma ("..., period." is
+            # the idiom) and not the head of a noun phrase ("the billing period", "a long period")
+            clause_end = bool(m.group("trail").strip()) or not text[m.end():].strip()
+            noun_phrase = any(w.lower() in _DETERMINERS for w in prev[-3:])
+            keep = punct_before or not clause_end or noun_phrase
+        if keep:
+            continue
+        mark = _MARKS[word]
+        chunk = text[pos:m.start()].rstrip(" \t")
+        if cap_next:
+            chunk = capitalize_first(chunk)
+        out.append(chunk + mark)
+        pos = m.end()
+        rest = text[pos:]
+        if rest.strip() and not rest.startswith("\n"):
+            out.append(" ")
+        cap_next = mark in ".?!"
+    tail = text[pos:].lstrip(" \t") if out else text[pos:]
+    out.append(capitalize_first(tail) if cap_next else tail)
+    return "".join(out)
+
+
+# --------------------------------------------------------------------------
+# "... see you tomorrow. Press enter." -> the text, then the Enter key
+# --------------------------------------------------------------------------
+_PRESS_ENTER_RE = re.compile(r"(?i)[\s,;:\-]*(?<![\w'\-])press,?\s+enter[\s.!?]*$")
+# "type your name and press enter": an instruction that is being dictated, not a command
+_ENTER_IS_CONTENT = {"to", "then", "and", "or", "you", "just", "should", "can", "could", "must", "don't", "not",
+                     "i", "we", "they", "please", "now", "will", "would", "have", "need", "never", "always", "it"}
+
+
+def split_press_enter(text: str) -> tuple[str, bool]:
+    """(text without a final "press enter", whether Enter is to be pressed after inserting it)."""
+    m = _PRESS_ENTER_RE.search(text or "")
+    if not m:
+        return text, False
+    head = text[:m.start()].rstrip()
+    if head and head[-1] not in ".!?":
+        prev = re.findall(r"[A-Za-z']+", head[-30:])
+        if "," in text[m.start():m.end()] or (prev and prev[-1].lower() in _ENTER_IS_CONTENT):
+            return text, False
+        head += "."                                             # the command took the sentence's full stop
+    return head, True
+
+
+# --------------------------------------------------------------------------
+# Chat messages: no full stop at the end, optionally all lower case
+# --------------------------------------------------------------------------
+def chat_style(text: str, drop_period: bool, lowercase: bool) -> str:
+    """Capitals and punctuation only - the words are never touched."""
+    if drop_period:
+        t = text.rstrip()
+        if t.endswith(".") and not t.endswith("..") and "\n" not in t:
+            text = t[:-1]
+    if lowercase:
+        def low(m):
+            w = m.group(0)
+            if w == "I" or w.startswith("I'") or (len(w) > 1 and w.isupper()) or any(c.isupper() for c in w[1:]):
+                return w                                        # I, I'm, USA, HubSpot, iPhone
+            return w.lower()
+        text = re.sub(r"[A-Za-z][A-Za-z'’]*", low, text)
+    return text
+
+
+# --------------------------------------------------------------------------
+# Snippets: a spoken phrase inserts a saved text (several lines, a link, an address)
+# --------------------------------------------------------------------------
+def _norm_phrase(s: str) -> str:
+    return " ".join(re.findall(r"[a-z0-9']+", (s or "").lower().replace("’", "'")))
+
+
+def apply_snippets(text: str, snippets) -> str:
+    """snippets: [{"trigger": "my calendar link", "text": "https://..."}].  The phrase alone inserts just
+    the saved text; inside a sentence it is replaced in place.  Longest phrase first."""
+    items = [(s.get("trigger") or "", s.get("text") or "") for s in (snippets or []) if isinstance(s, dict)]
+    items = sorted(((t, x) for t, x in items if _norm_phrase(t) and x), key=lambda p: -len(_norm_phrase(p[0])))
+    if not items or not text:
+        return text
+    whole = _norm_phrase(text)
+    for trigger, expansion in items:
+        if whole == _norm_phrase(trigger):
+            return expansion
+    for trigger, expansion in items:
+        words = _norm_phrase(trigger).split()
+        rx = re.compile(r"(?i)(?<![\w'])" + r"[\s\-]+".join(re.escape(w) for w in words) + r"(?![\w'])")
+        text = rx.sub(lambda m, e=expansion: e, text)
+    return text
+
+
 _SCRATCH = {"scratch that", "undo that"}
 
 
@@ -306,6 +423,8 @@ def clean_transcript(text: str, cfg, rms: float = 1.0, duration: float = 99.0, n
         return ""
     if cfg.get("remove_fillers", True):
         text = remove_fillers(text)
+    if cfg.get("spoken_punctuation", True):
+        text = "\n".join(apply_spoken_punctuation(line) for line in text.split("\n"))
     if cfg.get("voice_commands", True):
         text = apply_voice_commands(text)
     text = apply_replacements(text, cfg.get("replacements") or {})

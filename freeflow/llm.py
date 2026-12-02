@@ -156,7 +156,7 @@ def style_for(cfg, exe: str, title: str = "") -> str:
 _TYPOGRAPHY = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-", " ": " "})
 
 
-def _tidy_output(text: str, out: str) -> str:
+def _tidy_output(text: str, out: str, style: str = "") -> str:
     """Strip fences/quotes/thinking and reject outputs that are clearly not a clean-up of the input."""
     out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
     out = re.sub(r"^```[a-z]*\n?|```$", "", out.strip()).strip()
@@ -192,7 +192,7 @@ def _tidy_output(text: str, out: str) -> str:
         log.warning("Polish output changed the person (%s -> %s); keeping the original text",
                     ",".join(sorted(before)) or "none", ",".join(sorted(after)) or "none")
         return text
-    why = changed_meaning(text, out, corrects)
+    why = changed_meaning(text, out, corrects, strict=(style == "light"))
     if why:
         log.warning("Polish output %s; keeping the original text", why)
         return text
@@ -251,9 +251,10 @@ def _names(s: str):
     return out
 
 
-def changed_meaning(text: str, out: str, corrects: bool = False):
+def changed_meaning(text: str, out: str, corrects: bool = False, strict: bool = False):
     """Why the clean-up `out` is not a clean-up of `text` (None = it is): it added words of its own (an
-    answer, a preamble, a sign-off), or changed a number, a name, a negation or a question."""
+    answer, a preamble, a sign-off), or changed a number, a name, a negation or a question.
+    strict (the "light" style: punctuation only): no word of its own at all, and no word dropped."""
     a, b = _content(text), _content(out)
     invented = (set(b) - set(a)) & _NEVER_ADDED
     if invented:
@@ -273,8 +274,18 @@ def changed_meaning(text: str, out: str, corrects: bool = False):
     # a clean-up has no words of its own: none in a very short text ("... good suggestion?"), one fix in a
     # sentence ("Hoping up a new clinic" -> "Hoping to open ..."), not two ("repeat this order" -> "enter press")
     allowed = 0 if n_out < 5 else (1 if n_out < 25 else max(2, 0.05 * n_out))
+    if strict and not corrects:
+        allowed = 0                           # "creamy" came back as "crispy", "didn't exhale" as "didn't work"
     if n_added > allowed:
         return f"added words that were not said ({', '.join(sorted(added)[:6])})"
+    if strict and not corrects:
+        b_st = set(_stem(w) for w in b)
+        symbols = {"percent": "%", "dollar": "$", "dollars": "$", "and": "&", "at": "@", "plus": "+"}
+        dropped = sorted(w for w in set(_stem(x) for x in a) - b_st
+                         if not w.isdigit() and w not in _FORMAT_WORDS and not _NUMBER_WORDS.fullmatch(w)
+                         and not (symbols.get(w) and symbols[w] in out))
+        if dropped:                           # a stutter ("the the") is still there once; "I think" is gone
+            return f"dropped words that were said ({', '.join(dropped[:6])})"
     for sentence in re.split(r"(?<=[.!?])\s+|\n+", out):
         words = {w for w in _content(sentence) if not w.isdigit() and w not in _FORMAT_WORDS}
         if words and not (words & set(a)):
@@ -342,6 +353,51 @@ _SELF_CORRECTION = re.compile(r"\b(i mean|i meant|no,? wait|wait,? no|actually,?
 
 def too_short_to_polish(text: str) -> bool:
     return len(text.split()) <= 3
+
+
+_WORD_FILLERS = re.compile(r"(?i)\b(you know|kind of|sort of|i guess|basically|literally)\b|,\s*like,|\blike,\s|"
+                           r"(?:^|[.!?]\s+)(?:so|okay|ok|well|yeah|oh|and|but)\b,?\s")
+_SPOKEN_FORMAT = re.compile(r"(?i)\b(new line|new paragraph|bullet points?|numbered list|question mark|"
+                            r"a few things|couple of things|the following|first of all|firstly)\b|"
+                            r"\bfirst\b.{3,120}\bsecond\b|\b(comma|period|full stop)\s*$")
+_WEAK_CUES = re.compile(r"(?i)[,.]\s*(sorry|no|actually|wait|rather|i mean)\s*,")
+MAX_CLEAN_WORDS = 45        # longer texts get paragraphs from the model
+MAX_UNPUNCTUATED = 22       # words in a row without any punctuation: Whisper stopped punctuating
+
+
+def nothing_to_clean(text: str, style: str = "clean") -> bool:
+    """Whisper already writes punctuation and capitals.  Most dictations (four out of five in the log) leave
+    the text model nothing to do - and every call is a chance for it to answer the question, swap a word or
+    drop one.  True when the text is already clean for this style, so the model is not asked at all."""
+    if style == "formal":
+        return False                           # a formal register is a rewrite: always the model's job
+    t = text.strip()
+    words = t.split()
+    if len(words) > MAX_CLEAN_WORDS or not t:
+        return False
+    first = re.search(r"[A-Za-z0-9]", t)
+    if not first or t[first.start()].islower() or t[-1] not in ".!?…:\"')":
+        return False                           # no capital / no full stop: Whisper lost its footing
+    if re.search(r"[.!?]\s+[a-z]", t):
+        return False                           # a sentence starting in lower case
+    if max(len(part.split()) for part in re.split(r"[,.;:!?…—]|\s-\s", t)) > MAX_UNPUNCTUATED:
+        return False                           # a run-on stretch to split
+    if _SELF_CORRECTION.search(t) or _WEAK_CUES.search(t) or _SPOKEN_FORMAT.search(t):
+        return False                           # a correction the rules left open, a list, spoken formatting
+    low = [re.sub(r"[^a-z0-9']", "", w.lower()) for w in words]
+    low = [w for w in low if w]
+    for i in range(1, len(low)):
+        if low[i] == low[i - 1] and low[i] not in ("that", "had", "is"):
+            return False                       # a stutter: "the the", "business business"
+    seen = {}
+    for i in range(len(low) - 1):
+        pair = (low[i], low[i + 1])
+        if pair in seen and i - seen[pair] <= 8 and not (pair[0] in _STOP and pair[1] in _STOP):
+            return False                       # a false start: "let's start our, let's start the"
+        seen[pair] = i
+    if style != "light" and _WORD_FILLERS.search(t):
+        return False                           # "like", "you know": the light style keeps words, the others drop them
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -465,6 +521,20 @@ def _chat_body(text: str, model: str, style: str, app_context: str, keep_alive, 
     return body
 
 
+STALL_S = 1.5          # after the first token: the longest silence before the answer is given up
+
+
+def _set_read_timeout(response, seconds: float):
+    """Shorten the read time-out of a streaming response that is already open (requests fixes it per
+    request; the socket itself can be told)."""
+    try:
+        sock = response.raw._connection.sock
+        if sock is not None:
+            sock.settimeout(seconds)
+    except Exception:
+        pass                                  # another urllib3: the request's own time-out still applies
+
+
 def polish_with_ollama(text: str, url: str, model: str, style: str = "clean", app_context: str = "",
                        timeout: float = 25.0, keep_alive="15m", first_token_timeout: Optional[float] = None) -> str:
     """first_token_timeout: give up (PolishSlow) when the model has not started to answer by then - it is
@@ -484,7 +554,9 @@ def polish_with_ollama(text: str, url: str, model: str, style: str = "clean", ap
             for line in r.iter_lines():
                 if not line:
                     continue
-                started = True
+                if not started:
+                    started = True
+                    _set_read_timeout(r, STALL_S)     # tokens now follow each other within milliseconds
                 try:
                     d = json.loads(line)
                 except Exception:
@@ -500,12 +572,15 @@ def polish_with_ollama(text: str, url: str, model: str, style: str = "clean", ap
         timed_out = isinstance(e, requests.Timeout) or "timed out" in str(e).lower()
         if first_token_timeout and not started and timed_out:
             raise PolishSlow(f"no answer within {first_token_timeout:.1f} s (the text model is still loading)")
+        if started and timed_out:
+            # seen twice in the log: one token, then silence for the whole time-out (3-4 s) and a warning
+            raise PolishSlow("the text model stopped in the middle of its answer")
         if isinstance(e, requests.ConnectionError) and not timed_out and not started:
             raise PolishUnreachable("Ollama is not running")
         raise PolishError(f"Local model unreachable ({e.__class__.__name__})")
     if not started:
         raise PolishError("Unexpected Ollama response")
-    return _tidy_output(text, "".join(parts))
+    return _tidy_output(text, "".join(parts), style)
 
 
 class LocalLLM:
@@ -728,7 +803,7 @@ def polish_with_claude(text: str, api_key: str, model: str = "claude-opus-5", st
     if response.stop_reason == "max_tokens":
         log.warning("Claude output hit max_tokens; using the raw transcript")
         return text
-    return _tidy_output(text, out)
+    return _tidy_output(text, out, style)
 
 
 # --------------------------------------------------------------------------
@@ -757,7 +832,7 @@ def polish_with_openai(text: str, api_key: str, model: str = "gpt-4o-mini", styl
         out = r.json()["choices"][0]["message"]["content"].strip()
     except Exception:
         raise PolishError("Unexpected OpenAI response")
-    return _tidy_output(text, out)
+    return _tidy_output(text, out, style)
 
 
 # --------------------------------------------------------------------------
@@ -771,7 +846,7 @@ def resolve_mode(cfg, local_llm: Optional[LocalLLM]) -> str:
 def _polish_one(text: str, cfg, app_context: str, mode: str, local_llm: Optional[LocalLLM],
                 style: Optional[str] = None) -> str:
     style = style or cfg.get("polish_style", "clean")
-    if too_short_to_polish(text):
+    if too_short_to_polish(text) or (cfg.get("polish_only_when_needed", True) and nothing_to_clean(text, style)):
         return text
     if mode == "local":
         if local_llm is None:
@@ -782,6 +857,18 @@ def _polish_one(text: str, cfg, app_context: str, mode: str, local_llm: Optional
     if mode == "openai":
         return polish_with_openai(text, cfg.get("openai_api_key", ""), cfg.get("openai_polish_model"), style, app_context)
     return text
+
+
+def worth_polishing(text: str, cfg, style: Optional[str] = None) -> bool:
+    """Is there a line in this text the model would be asked about?  (The same test polish() applies.)"""
+    from .postprocess import split_list_line
+    style = style or cfg.get("polish_style", "clean")
+    check = cfg.get("polish_only_when_needed", True)
+    for line in text.split("\n"):
+        body = split_list_line(line.strip())[1] if "\n" in text.strip() else line.strip()
+        if body and not too_short_to_polish(body) and not (check and nothing_to_clean(body, style)):
+            return True
+    return False
 
 
 def polish(text: str, cfg, app_context: str = "", mode: Optional[str] = None,

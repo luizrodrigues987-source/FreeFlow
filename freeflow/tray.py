@@ -57,6 +57,8 @@ class Tray:
             pystray.MenuItem("Settings…", self._settings, default=True),
             pystray.MenuItem("History…", self._history),
             pystray.MenuItem("Copy last dictation", self._copy_last),
+            pystray.MenuItem("Undo AI clean-up of last dictation", self._undo_ai),
+            pystray.MenuItem("Statistics…", self._stats),
             pystray.MenuItem("Check for updates…", self._check_updates),
             pystray.MenuItem("Open data folder", self._open_folder),
             pystray.Menu.SEPARATOR,
@@ -78,6 +80,12 @@ class Tray:
 
     def _copy_last(self, icon, item):
         threading.Thread(target=self.app.copy_last_dictation, name="copy-last", daemon=True).start()
+
+    def _undo_ai(self, icon, item):
+        threading.Thread(target=self.app.undo_ai_cleanup, name="undo-ai", daemon=True).start()
+
+    def _stats(self, icon, item):
+        self.app.ui(self.app.open_settings, "Stats")
 
     def _open_folder(self, icon, item):
         self.app.open_data_folder()

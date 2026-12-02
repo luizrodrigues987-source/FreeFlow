@@ -25,7 +25,9 @@ cfg.update({"hotkey": "ctrl+alt+shift+f9", "sounds": False, "overlay": False, "o
             "notifications": False, "history_enabled": False, "mute_output": False, "mute_mic_mode": "off",
             "smart_target": True, "polish": "off", "first_run_done": True, "auto_update": False, "autostart": False,
             "game_vocab": True, "chat_open_apps": ["League of Legends.exe"], "chat_send_apps": [],
-            "game_vocabulary": ["Bora"], "window_context": True, "learning": True, "learn_from_edits": False})
+            "game_vocabulary": ["Bora"], "window_context": True, "learning": True, "learn_from_edits": False,
+            "press_enter_command": True, "chat_no_final_period": True, "chat_lowercase": True,
+            "snippets": [{"trigger": "my calendar link", "text": "https://cal.example.com/me"}]})
 cfg_path = os.path.join(TMP, "config.json")
 json.dump(cfg, open(cfg_path, "w", encoding="utf-8"), indent=1)
 os.environ["FREEFLOW_CONFIG"] = cfg_path
@@ -93,6 +95,7 @@ LEAGUE = ("League of Legends.exe", "League of Legends (TM) Client", 1, H)
 CLAUDE = ("claude.exe", "Claude", 1, H)
 HUB = ("chrome.exe", "Miren Garcia - HubSpot - Google Chrome", 1, H)
 GONE = ("Slack.exe", "Old chat - Slack", 1, win["gone"])
+SLACK = ("Slack.exe", "general - Acme - Slack", 1, H)
 # (foreground, transcript, expected text (prefix), method, extras)
 SCENES = [
     (LEAGUE, "kaisa is fed, gang mid", "Kai'Sa is fed, gank mid", "chat-type", {}),
@@ -112,6 +115,10 @@ SCENES = [
     (CLAUDE, "correction, enforced.", "Privacy laws are very loosely enforced.", "paste", {"undo": True}),
     (CLAUDE, "correction the call is at 3 not 2", "Correction the call is at 3 not 2", "paste", {}),
     (CLAUDE, "I'll be there at 3, I mean 4 o'clock.", "I'll be there at 4 o'clock.", "paste", {}),   # by rule, no model
+    (CLAUDE, "Yes, exclamation mark.", "Yes! ", "paste", {"exact": True}),                           # spoken punctuation
+    (CLAUDE, "my calendar link", "https://cal.example.com/me ", "paste", {"exact": True}),          # a snippet
+    (SLACK, "Sounds good to me.", "sounds good to me ", "paste", {"exact": True}),                   # chat endings
+    (CLAUDE, "See you tomorrow. Press enter.", "See you tomorrow.", "paste", {"exact": True, "enter": True}),
     (GONE, "see you there", None, "clipboard", {}),
     (CLAUDE, "hello there my friend", "Hello there my friend", "paste", {}),
     (CLAUDE, "Scratch that.", None, "scratch", {}),                      # takes "Hello there..." back
@@ -212,6 +219,12 @@ for k, (fgi, spoken, expect, method, extra) in enumerate(inserting):
     assert kind == method, (k, outs[k], method)
     if expect is not None:
         assert outs[k][1].startswith(expect), (k, outs[k], expect)
+    if extra.get("exact"):
+        assert outs[k][1] == expect, (k, outs[k], expect)
+    if extra.get("enter"):                               # "... press enter": the Enter key right after the text
+        at = captured.index(outs[k])
+        assert captured[at + 1] == ("enter",), captured[at:at + 2]
+assert captured.count(("enter",)) == 2, captured     # the game chat's opening Enter and the spoken one
 assert captured[0] == ("enter",), captured[:2]                                  # game: Enter first
 assert box["prompts"][0].endswith("gank, Bora."), box["prompts"][0][-40:]       # game words + own word
 undos = [i for i, c in enumerate(captured) if c == ("undo",)]
@@ -221,5 +234,5 @@ assert box.get("scratch_log") == ["took back", "nothing taken back"], box.get("s
 assert ("loco host", "localhost") in box["rules"], box["rules"]
 assert not any(w in p for p in box["prompts"] for w in ("Miren", "pavers", "Kirsty")), "window words stay out"
 assert box["again"] == [4, 5, 7], box["again"]                                  # second listens only when in doubt
-assert ("clipboard", "See you there ") in outs, outs                            # closed window: clipboard, no paste
+assert ("clipboard", "see you there ") in outs, outs    # closed window: clipboard, no paste (Slack: lower case here)
 print("E2E APP OK")

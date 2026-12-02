@@ -110,6 +110,16 @@ ALIASES = {
     "\\": "backslash", ";": "semicolon", "'": "quote", ",": "comma", ".": "period", "/": "slash",
 }
 
+# mouse buttons that can be (part of) a hotkey: the wheel button and the two side buttons.  Left and right
+# click are never taken.  They are real virtual-key codes, so the state machine treats them like keys.
+VK_NAMES["mouse3"] = {0x04}
+VK_NAMES["mouse4"] = {0x05}
+VK_NAMES["mouse5"] = {0x06}
+ALIASES.update({"middle": "mouse3", "middle click": "mouse3", "mmb": "mouse3", "wheel": "mouse3",
+                "xbutton1": "mouse4", "xbutton2": "mouse5", "mouse 3": "mouse3", "mouse 4": "mouse4",
+                "mouse 5": "mouse5", "side button": "mouse4"})
+MOUSE_VKS = {0x04, 0x05, 0x06}
+
 MODIFIER_VKS = {0xA0, 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0x5B, 0x5C, 0x10, 0x11, 0x12}
 WIN_ALT_VKS = {0x5B, 0x5C, 0xA4, 0xA5}
 
@@ -154,7 +164,8 @@ def pretty_combo(text: str, gesture: str = "hold") -> str:
     pretty = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win", "esc": "Esc",
               "space": "Space", "capslock": "Caps Lock", "rctrl": "Right Ctrl", "lctrl": "Left Ctrl",
               "ralt": "Right Alt", "lalt": "Left Alt", "rshift": "Right Shift", "lshift": "Left Shift",
-              "rwin": "Right Win", "lwin": "Left Win"}
+              "rwin": "Right Win", "lwin": "Left Win", "mouse3": "Middle mouse button",
+              "mouse4": "Mouse button 4", "mouse5": "Mouse button 5"}
     name = " + ".join(pretty.get(p, p.upper() if len(p) <= 3 else p.capitalize()) for p in text.split("+"))
     if gesture == "double_tap":
         return f"double-tap {name}"
@@ -187,21 +198,36 @@ class KeyboardHook:
         self._installed_at = 0.0
         self._rehook_wanted = False
         self._lag_logged = 0.0
+        self._stopping = False
         self.rehooks = 0
         self.late_calls = 0
 
     def start(self) -> bool:
-        self._thread = threading.Thread(target=self._run, name="kbd-hook", daemon=True)
+        if self._thread is not None and self._thread.is_alive() and self._stopping \
+                and self._thread is not threading.current_thread():
+            self._thread.join(2.0)                    # a stop was asked a moment ago: let it finish first
+        self._ready.clear()
+        self.ok = False
+        self._stopping = False
+        self._thread = threading.Thread(target=self._run, name=self.THREAD_NAME, daemon=True)
         self._thread.start()
         self._ready.wait(3)
         return self.ok
 
+    @property
+    def running(self) -> bool:
+        return bool(self._thread is not None and self._thread.is_alive() and not self._stopping)
+
     def stop(self):
+        self._stopping = True
         if self._tid:
             user32.PostThreadMessageW(self._tid, WM_QUIT, 0, 0)
 
+    HOOK_ID = WH_KEYBOARD_LL
+    THREAD_NAME = "kbd-hook"
+
     def _install(self) -> bool:
-        self._hook = user32.SetWindowsHookExW(WH_KEYBOARD_LL, self._proc, kernel32.GetModuleHandleW(None), 0)
+        self._hook = user32.SetWindowsHookExW(self.HOOK_ID, self._proc, kernel32.GetModuleHandleW(None), 0)
         self._installed_at = time.monotonic()
         return bool(self._hook)
 
@@ -229,7 +255,8 @@ class KeyboardHook:
         if self._hook:
             user32.UnhookWindowsHookEx(self._hook)
         self._hook = None
-        log.info("Keyboard hook removed")
+        self._tid = 0
+        log.info("%s hook removed", "Keyboard" if self.HOOK_ID == WH_KEYBOARD_LL else "Mouse")
 
     def _maintain(self):
         """Once a second on the hook thread: re-install the hook when due, but never mid-typing."""
@@ -277,6 +304,48 @@ class KeyboardHook:
                     return 1
             except Exception:
                 log.exception("hotkey handler failed")
+        return user32.CallNextHookEx(None, nCode, wParam, lParam)
+
+
+WH_MOUSE_LL = 14
+WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP = 0x0207, 0x0208, 0x020B, 0x020C
+_MOUSE_BUTTON_MSGS = (WM_MBUTTONDOWN, WM_MBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP)
+LLMHF_INJECTED = 0x01
+
+
+class MSLLHOOKSTRUCT(ctypes.Structure):
+    _fields_ = [("pt", wt.POINT), ("mouseData", wt.DWORD), ("flags", wt.DWORD), ("time", wt.DWORD),
+                ("dwExtraInfo", ctypes.c_size_t)]
+
+
+class MouseHook(KeyboardHook):
+    """WH_MOUSE_LL hook for the wheel and side buttons.  Only installed while a mouse button is part of a
+    hotkey (or one is being recorded in Settings): a low-level mouse hook sees every mouse movement, and
+    although movements are passed on at once, nobody who does not use the feature should carry it."""
+    HOOK_ID = WH_MOUSE_LL
+    THREAD_NAME = "mouse-hook"
+
+    def _callback(self, nCode, wParam, lParam):
+        if nCode >= 0 and wParam in _MOUSE_BUTTON_MSGS:
+            ms = ctypes.cast(lParam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
+            if wParam in (WM_MBUTTONDOWN, WM_MBUTTONUP):
+                vk = 0x04
+            else:
+                vk = 0x05 if (ms.mouseData >> 16) & 0xFFFF == 1 else 0x06
+            now = time.monotonic()
+            self._last_event = now
+            lag = (kernel32.GetTickCount() - ms.time) & 0xFFFFFFFF
+            if lag > 60000:
+                lag = 0
+            if lag > HOOK_LAG_WARN_MS:
+                self.late_calls += 1
+                self._rehook_wanted = True
+            try:
+                if self.handler(vk, wParam in (WM_MBUTTONDOWN, WM_XBUTTONDOWN), bool(ms.flags & LLMHF_INJECTED),
+                                now - lag / 1000.0):
+                    return 1
+            except Exception:
+                log.exception("mouse hotkey handler failed")
         return user32.CallNextHookEx(None, nCode, wParam, lParam)
 
 
@@ -329,7 +398,15 @@ class HotkeyManager:
         self._tap_press_t = 0.0
         self._tap_armed = False       # first tap completed, waiting for the second press
         self._tap_release_t = 0.0
+        # extra one-shot shortcuts ("paste last dictation"): name -> key groups; on_extra(name) on the hook thread
+        self.extras: dict[str, list[frozenset[int]]] = {}
+        self.extra_vks: set[int] = set()
+        self.on_extra = None
+        self._extra_down: dict[str, bool] = {}
+        self._extra_swallow: set[int] = set()
+        self._started = False
         self.hook = KeyboardHook(self._on_key)
+        self.mouse_hook = MouseHook(self._on_mouse)
 
     def configure(self, hotkey: str, cancel_key: str = "esc", gesture: str = "hold",
                   double_tap_ms: float = 400, tap_max_hold_ms: float = 300) -> Optional[str]:
@@ -353,24 +430,80 @@ class HotkeyManager:
             self._combo_was_down = False
             self._tap_pending = self._tap_armed = self._tap_dirty = False
         log.info("Hotkey set to %s, gesture %s (cancel: %s)", hotkey, self.gesture, cancel_key)
+        self._sync_mouse_hook()
         return None
 
+    def set_extras(self, shortcuts: dict) -> list[str]:
+        """Extra one-shot shortcuts: {"paste_last": "alt+shift+z", ...}; an empty text switches one off.
+        Returns the problems found (those shortcuts are left out)."""
+        extras, problems = {}, []
+        for name, text in (shortcuts or {}).items():
+            text = (text or "").strip()
+            if not text:
+                continue
+            try:
+                combo = parse_combo(text)
+            except ValueError as e:
+                problems.append(f"{name}: {e}")
+                continue
+            vks = set().union(*combo)
+            if vks <= MODIFIER_VKS:
+                problems.append(f"{name}: needs a key besides Ctrl / Shift / Alt / Win")
+                continue
+            if vks == self.combo_vks:
+                problems.append(f"{name}: is the dictation hotkey")
+                continue
+            extras[name] = combo
+        with self._lock:
+            self.extras = extras
+            self.extra_vks = set().union(*[set().union(*c) for c in extras.values()]) if extras else set()
+            self._extra_down = {}
+            self._extra_swallow = set()
+        self._sync_mouse_hook()
+        return problems
+
     def start(self) -> bool:
-        return self.hook.start()
+        ok = self.hook.start()
+        self._started = True
+        self._sync_mouse_hook()
+        return ok
 
     def stop(self):
+        self._started = False
         self.hook.stop()
+        self.mouse_hook.stop()
+
+    def _sync_mouse_hook(self):
+        """The mouse hook runs only while a mouse button is part of a shortcut or one is being recorded."""
+        if not self._started:
+            return
+        wanted = bool((self.combo_vks | self.extra_vks) & MOUSE_VKS) or self._capture_cb is not None
+        running = self.mouse_hook.running
+        if wanted and not running:
+            if self.mouse_hook.start():
+                log.info("Mouse hook installed (a mouse button is used as a shortcut)")
+            else:
+                log.error("The mouse hook could not be installed; mouse buttons will not work as shortcuts")
+        elif not wanted and running:
+            self.mouse_hook.stop()
+
+    def _on_mouse(self, vk: int, down: bool, injected: bool, t: float = 0.0) -> bool:
+        if self._capture_cb is None and vk not in self.combo_vks and vk not in self.extra_vks:
+            return False                  # a button nobody asked for: not ours, not even looked at
+        return self._on_key(vk, down, injected, t)
 
     def begin_capture(self, callback: Callable[[str], None]):
         """Swallow all keys until a combination has been pressed and released; then callback(combo)."""
         with self._lock:
             self._capture_cb = callback
             self._capture_keys = set()
+        self._sync_mouse_hook()           # the wheel and side buttons can be recorded too
 
     def cancel_capture(self):
         with self._lock:
             self._capture_cb = None
             self._capture_keys = set()
+        self._sync_mouse_hook()
 
     # ------------------------------------------------------------------
     def _on_key(self, vk: int, down: bool, injected: bool, t: float = 0.0) -> bool:
@@ -380,14 +513,19 @@ class HotkeyManager:
         fire = None
         suppress = False
         dummy = False
+        extra = None
+        captured = False
         with self._lock:
             if down:
                 # a key released where the hook cannot see it (lock screen, Ctrl+Alt+Del, UAC prompt, a
                 # stretch when Windows dropped the hook) would stay "held" for ever and make a single key
-                # fire the hotkey: drop whatever the system no longer reports as down
-                for v in [v for v in self.pressed if v != vk and not (user32.GetAsyncKeyState(v) & 0x8000)]:
+                # fire the hotkey: drop whatever the system no longer reports as down.  (Not mouse buttons:
+                # a swallowed button press never reaches the system's own key state.)
+                for v in [v for v in self.pressed if v != vk and v not in MOUSE_VKS
+                          and not (user32.GetAsyncKeyState(v) & 0x8000)]:
                     self.pressed.discard(v)
-                if vk not in self.pressed and vk not in self.combo_vks and vk not in MODIFIER_VKS:
+                if (vk not in self.pressed and vk not in self.combo_vks and vk not in MODIFIER_VKS
+                        and vk not in MOUSE_VKS):
                     self.presses += 1     # lets the app know whether the user typed since its last insertion
                 self.pressed.add(vk)
             else:
@@ -399,9 +537,51 @@ class HotkeyManager:
                 elif self._capture_keys and not (self.pressed & self._capture_keys):
                     cb, keys = self._capture_cb, set(self._capture_keys)
                     self._capture_cb, self._capture_keys = None, set()
+                    captured = True
                     threading.Thread(target=cb, args=(combo_from_vks(keys),), daemon=True).start()
-                return True
+                if not captured:
+                    return True
 
+            if not captured and self.enabled and self.extras:
+                # one-shot shortcuts (paste / copy the last dictation): the exact chord, nothing more held
+                if vk in self._extra_swallow:
+                    if not down:
+                        self._extra_swallow.discard(vk)
+                        for name, combo in self.extras.items():
+                            self._extra_down[name] = all(any(v in self.pressed for v in g) for g in combo)
+                    return True           # the key's release, or its auto-repeat while held
+                for name, combo in self.extras.items():
+                    is_down = all(any(v in self.pressed for v in g) for g in combo)
+                    was_down = self._extra_down.get(name, False)
+                    self._extra_down[name] = is_down
+                    vks = set().union(*combo)
+                    other_mods = (self.pressed & MODIFIER_VKS) - vks
+                    if down and is_down and not was_down and not other_mods and not self.active:
+                        extra = name
+                        if vk not in MODIFIER_VKS:
+                            self._extra_swallow.add(vk)
+                            suppress = True
+                        dummy = bool(vks & WIN_ALT_VKS)
+                        break
+
+        if captured:
+            self._sync_mouse_hook()
+            return True
+        if extra is not None:
+            if dummy:
+                try:
+                    from .inject import send_dummy_key
+                    send_dummy_key()      # the Alt / Win release must not open a menu or switch the keyboard layout
+                except Exception:
+                    log.exception("dummy key failed")
+            if self.on_extra is not None:
+                try:
+                    self.on_extra(extra)
+                except Exception:
+                    log.exception("shortcut callback failed")
+            return suppress
+
+        with self._lock:
             if not self.enabled or not self.combo:
                 return False
 
@@ -484,7 +664,8 @@ class HotkeyManager:
                 send_dummy_key()
             except Exception:
                 log.exception("dummy key failed")
-        if down and not injected and vk not in MODIFIER_VKS and self.on_key_down is not None:
+        if (down and not injected and vk not in MODIFIER_VKS and vk not in MOUSE_VKS
+                and self.on_key_down is not None):
             try:
                 self.on_key_down(vk, now)
             except Exception:

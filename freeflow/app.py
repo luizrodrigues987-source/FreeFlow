@@ -35,9 +35,11 @@ from .learning import Learner, sentence_similarity, splice_correction, split_cor
 from .editwatch import EditWatcher
 from . import context as wincontext
 from .postprocess import capitalize_first
-from .llm import (LocalLLM, PolishError, PolishSlow, PolishUnreachable, describe_app, polish, resolve_mode,
-                  style_for, too_short_to_polish)
-from .postprocess import clean_transcript, finalize_for_injection, is_scratch_command, normalize_spaces
+from .llm import (LocalLLM, PolishError, PolishSlow, PolishUnreachable, app_kind, describe_app, polish,
+                  resolve_mode, style_for, worth_polishing)
+from .postprocess import (apply_snippets, chat_style, clean_transcript, finalize_for_injection, is_scratch_command,
+                          normalize_spaces, split_press_enter)
+from .stats import Stats
 from .recorder import SAMPLE_RATE, Recorder, save_wav
 # the UI modules are imported here, not when first used: the packaged FreeFlow's loader falls back to its
 # built-in code only when importing this module fails, so an update must fail HERE if one of them would
@@ -72,6 +74,7 @@ class App:
         setup_logging(debug="--debug" in sys.argv)   # first: loading config and learned rules logs too
         self.cfg = Config()
         self.history = History(max_entries=int(self.cfg.get("history_max") or 1000))
+        self.stats = Stats(history=self.history)
         self.recorder = Recorder()
         self.output_muter = audioctl.OutputMuter()
         self.mic_muter = audioctl.MicSessionMuter()
@@ -112,6 +115,8 @@ class App:
         self._last_dictation: Optional[dict] = None   # what was inserted last (for corrections)
         self.editwatch = EditWatcher(self._on_typed_edit, lambda: self.hotkeys.presses)
         self.hotkeys.on_key_down = self._key_observed
+        self.hotkeys.on_extra = lambda name: threading.Thread(target=self._extra_hotkey, args=(name,),
+                                                              name="shortcut", daemon=True).start()
         self._last_key_t = 0.0            # monotonic time of the last real key press (any app)
         self._last_dictation_t = 0.0      # monotonic time of the last recording start / stop
         self._restart_pending = 0         # revision of a downloaded update waiting for a quiet moment
@@ -935,6 +940,14 @@ class App:
             return
         log.info("Raw transcript (%.2fs): %r", time.time() - t0, raw[:200])
         text = clean_transcript(raw, self.cfg, job.rms, job.duration, details.get("no_speech"))
+        send_enter = False
+        if text and self.cfg.get("press_enter_command", False) and job.app_exe.lower() not in self._game_apps():
+            text, send_enter = split_press_enter(text)       # "... see you tomorrow. Press enter."
+            if send_enter and not text:
+                if self._keys_released():
+                    press_enter()
+                    log.info("\"Press enter\": Enter pressed")
+                return
         if text and is_scratch_command(text):
             self._scratch_last(job)                        # "scratch that": take the last dictation back
             return
@@ -969,12 +982,15 @@ class App:
             # chat messages are short and casual; the small model has rewritten them ("you" became "I")
             mode = "off"
         heard = text                                       # before the AI clean-up: what rules are learned against
-        if mode != "off" and not too_short_to_polish(text):
+        style = style_for(self.cfg, job.app_exe, job.app_title)
+        if mode != "off" and not worth_polishing(text, self.cfg, style):
+            # Whisper's text is already clean: the model is not asked (faster, and it cannot spoil anything)
+            log.debug("AI clean-up not needed (%s style)", style)
+        elif mode != "off":
             if self.cfg.get("overlay", True):
                 self.ui(self.overlay.show, "transcribing", "Polishing…")
             t1 = time.time()
             try:
-                style = style_for(self.cfg, job.app_exe, job.app_title)
                 polished = normalize_spaces(polish(text, self.cfg, app_context, mode=mode, local_llm=self.local_llm,
                                                    style=style))
                 if polished:
@@ -991,7 +1007,16 @@ class App:
                     self.ui(self.tray.notify, f"AI clean-up skipped: {e}", "FreeFlow")
         if learning and correction is None and self.cfg.get("learn_from_redictation", True):
             self._maybe_learn_redictation(heard)
+        in_game = job.app_exe.lower() in self._game_apps()
+        if not in_game:
+            # after the AI clean-up, so the model never rewrites a saved text (a link, an address, a template)
+            text = apply_snippets(text, self.cfg.get("snippets"))
+            if app_kind(job.app_exe, job.app_title) == "chat":
+                text = chat_style(text, bool(self.cfg.get("chat_no_final_period", False)),
+                                  bool(self.cfg.get("chat_lowercase", False)))
         final = finalize_for_injection(text, self.cfg)
+        if send_enter:
+            final = final.rstrip(" ")
         method = self.cfg.get("inject_method", "paste")
         type_apps = {a.strip().lower() for a in (self.cfg.get("type_method_apps") or []) if a.strip()}
         if job.app_exe.lower() in type_apps:
@@ -1051,14 +1076,18 @@ class App:
             if ok and no_box:
                 self.ui(self.tray.notify, "No text field seemed to be focused, so the text is also on the clipboard "
                                           "(Ctrl+V).", "FreeFlow")
-        if ok and exe_l in chat_send:
-            time.sleep(0.1)
+        if ok and (exe_l in chat_send or send_enter):
+            time.sleep(0.25 if send_enter else 0.1)            # a paste needs a moment before the Enter
             press_enter()
         if ok and target.get("hwnd") and (target.get("editable") is True or target.get("redirected")):
             self._last_target = {"hwnd": target["hwnd"], "exe": target.get("exe", ""), "title": target.get("title", ""),
                                  "time": time.time()}
         if ok:
             game = exe_l in chat_open or exe_l in chat_send
+            try:
+                self.stats.add(text, job.duration, job.app_exe)
+            except Exception as e:
+                log.debug("stats not written: %s", e)
             self._last_dictation = {"text": text, "heard": heard, "final": final, "time": time.time(),
                                     "hwnd": int(target.get("hwnd") or 0), "method": method,
                                     "presses": self.hotkeys.presses, "game": game}
@@ -1205,6 +1234,73 @@ class App:
             preview = text if len(text) <= 80 else text[:77] + "..."
             self.ui(self.tray.notify, f"Copied - paste it with Ctrl+V: {preview}", "FreeFlow")
 
+    def _extra_hotkey(self, name: str):
+        """A one-shot shortcut was pressed (own thread)."""
+        try:
+            if name == "paste_last":
+                self.paste_last_dictation()
+            elif name == "copy_last":
+                self.copy_last_dictation()
+        except Exception:
+            log.exception("shortcut %s failed", name)
+
+    def _last_text(self) -> str:
+        text = (self._last_dictation or {}).get("text") or ""
+        if not text:
+            try:
+                entries = self.history.entries(limit=1)
+                text = entries[0].get("text", "") if entries else ""
+            except Exception:
+                text = ""
+        return text
+
+    def paste_last_dictation(self):
+        """Shortcut (Alt+Shift+Z by default): insert the last dictation again, where the cursor is now -
+        it went to the wrong window, the paste did not arrive, or it is needed a second time."""
+        text = self._last_text()
+        if not text:
+            self.ui(self.tray.notify, "There is no dictation to paste yet.", "FreeFlow")
+            return
+        if self.state == "recording":
+            return
+        if not wait_modifiers_released(3.0):
+            return                                             # the keys are still held: nothing is typed
+        final = finalize_for_injection(text, self.cfg)
+        ok = inject_text(final, "paste", self.cfg.get("restore_clipboard", True),
+                         int(self.cfg.get("clipboard_restore_delay_ms", 500)))
+        log.info("Last dictation pasted again (%s)", "ok" if ok else "FAILED")
+
+    def undo_ai_cleanup(self):
+        """Tray menu: put the last dictation back the way it was heard, before the AI clean-up."""
+        last = self._last_dictation
+        heard = ((last or {}).get("heard") or "").strip()
+        if not last or not heard:
+            self.ui(self.tray.notify, "There is no dictation to change yet.", "FreeFlow")
+            return
+        if heard == (last.get("text") or "").strip():
+            self.ui(self.tray.notify, "The AI clean-up did not change the last dictation.", "FreeFlow")
+            return
+        from .inject import clipboard_set_text
+        hwnd = int(last.get("hwnd") or 0)
+        replace = (hwnd and focus.window_exists(hwnd) and not last.get("game")
+                   and time.time() - last["time"] < 600 and self.hotkeys.presses == last["presses"])
+        if replace and focus.activate_window(hwnd):
+            time.sleep(0.2)
+            self.editwatch.stop()
+            self._undo_insertion(last)
+            final = finalize_for_injection(heard, self.cfg)
+            if inject_text(final, last["method"] if last["method"] in ("paste", "type") else "paste",
+                           self.cfg.get("restore_clipboard", True),
+                           int(self.cfg.get("clipboard_restore_delay_ms", 500))):
+                last.update(text=heard, final=final, time=time.time(), presses=self.hotkeys.presses)
+                log.info("AI clean-up undone: the text as heard was put back")
+                self.ui(self.tray.notify, "Put back the text as it was heard.", "FreeFlow")
+                return
+        clipboard_set_text(heard)
+        log.info("AI clean-up undone: the text as heard is on the clipboard")
+        self.ui(self.tray.notify, "The text as it was heard is on the clipboard (Ctrl+V) - you typed since, "
+                                  "or the window is gone.", "FreeFlow")
+
     def _can_undo(self, last: dict, job: Job) -> bool:
         """The last insertion can be taken back when it is recent, went to the same window, was not a
         game chat message, and the user has not typed anything since."""
@@ -1271,6 +1367,9 @@ class App:
             self.hotkeys.configure("ctrl+win", "esc")
             if self.tray:
                 self.tray.notify(f"Hotkey {self.cfg.get('hotkey')!r} is invalid ({err}); using Ctrl+Win.", "FreeFlow")
+        for problem in self.hotkeys.set_extras({"paste_last": self.cfg.get("paste_last_hotkey", ""),
+                                                "copy_last": self.cfg.get("copy_last_hotkey", "")}):
+            log.warning("Shortcut not set - %s", problem)
 
     def apply_config(self):
         """Called by the settings window (main thread) after saving."""

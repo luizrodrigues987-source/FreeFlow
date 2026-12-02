@@ -59,9 +59,10 @@ class SettingsWindow(tk.Toplevel):
         self.tabs: dict[str, ttk.Frame] = {}
         for name, builder in [("General", self._build_general), ("Audio & Muting", self._build_audio),
                               ("Transcription", self._build_transcription), ("Formatting", self._build_formatting),
-                              ("Learning", self._build_learning), ("History", self._build_history),
+                              ("Snippets", self._build_snippets), ("Learning", self._build_learning),
+                              ("History", self._build_history), ("Stats", self._build_stats),
                               ("About", self._build_about)]:
-            if name in ("History", "Learning"):          # these fill the window with a list of their own
+            if name in ("History", "Learning", "Snippets"):   # these fill the window with a list of their own
                 frame = ttk.Frame(self.nb, padding=12)
                 self.nb.add(frame, text=name)
             else:
@@ -174,6 +175,8 @@ class SettingsWindow(tk.Toplevel):
                     self.refresh_history()
                 elif n == "Learning":
                     self.refresh_rules()
+                elif n == "Stats":
+                    self.refresh_stats()
 
     def close(self):
         """Save (if valid) and close. Invalid input keeps the window open with an explanation."""
@@ -203,6 +206,10 @@ class SettingsWindow(tk.Toplevel):
         self.capture_btn.pack(side="left", padx=6)
         ttk.Label(box, text="e.g. ctrl+win, ctrl+shift+space, f8, rctrl, capslock", foreground="#888").pack(side="left")
         r += 1
+        ttk.Label(f, text="Mouse buttons work too: mouse3 (the wheel button), mouse4 and mouse5 (the side buttons), "
+                          "alone or with a key, e.g. mouse4 or ctrl+mouse5. The button then no longer does its "
+                          "usual job (Back / Forward). Not recommended while gaming.",
+                  foreground="#888", wraplength=600, justify="left").grid(row=r, column=1, sticky="w"); r += 1
         self._label(f, "Activate by", r)
         gbox = ttk.Frame(f); gbox.grid(row=r, column=1, sticky="w")
         gvar = self._var("hotkey_gesture")
@@ -222,6 +229,13 @@ class SettingsWindow(tk.Toplevel):
         self._check(f, "cancel_on_other_key", "While holding the hotkey, pressing any other key cancels the dictation", r, 1); r += 1
         self._label(f, "Tap threshold (ms)", r); self._entry(f, "tap_threshold_ms", r, width=8); r += 1
         self._label(f, "Cancel key", r); self._entry(f, "cancel_key", r, width=12); r += 1
+        self._label(f, "Paste last dictation", r)
+        pbox = ttk.Frame(f); pbox.grid(row=r, column=1, sticky="w")
+        ttk.Entry(pbox, textvariable=self._var("paste_last_hotkey"), width=16).pack(side="left")
+        ttk.Label(pbox, text="   Copy last dictation").pack(side="left")
+        ttk.Entry(pbox, textvariable=self._var("copy_last_hotkey"), width=16).pack(side="left", padx=(6, 8))
+        ttk.Label(pbox, text="(empty = off)", foreground="#888").pack(side="left")
+        r += 1
 
         ttk.Separator(f).grid(row=r, column=0, columnspan=3, sticky="we", pady=10); r += 1
         ttk.Label(f, text="Behaviour", font=("Segoe UI", 11, "bold")).grid(row=r, column=0, columnspan=3, sticky="w", pady=(0, 6)); r += 1
@@ -333,6 +347,14 @@ class SettingsWindow(tk.Toplevel):
         ttk.Label(f, text="Clean-up", font=("Segoe UI", 11, "bold")).grid(row=r, column=0, columnspan=2, sticky="w", pady=(0, 6)); r += 1
         self._check(f, "remove_fillers", "Remove filler sounds (um, uh, hmm…)", r); r += 1
         self._check(f, "voice_commands", "Voice commands: say \"new line\" / \"new paragraph\" / \"bullet point\"", r); r += 1
+        self._check(f, "spoken_punctuation", "Spoken punctuation: \"comma\", \"question mark\", \"exclamation mark\", "
+                                             "\"colon\", \"semicolon\", \"full stop\"", r); r += 1
+        self._check(f, "press_enter_command", "A dictation that ends with \"press enter\" is sent: the words are left "
+                                              "out and Enter is pressed", r); r += 1
+        cbox = ttk.Frame(f); cbox.grid(row=r, column=0, columnspan=2, sticky="w", pady=2); r += 1
+        ttk.Label(cbox, text="In chat apps (Slack, Discord, Teams...):").pack(side="left")
+        ttk.Checkbutton(cbox, text="no full stop at the end", variable=self._var("chat_no_final_period", bool)).pack(side="left", padx=(8, 0))
+        ttk.Checkbutton(cbox, text="all lower case", variable=self._var("chat_lowercase", bool)).pack(side="left", padx=(8, 0))
         self._check(f, "auto_lists", "Turn spoken enumerations (\"one ..., two ..., three ...\") into numbered lists", r); r += 1
         self._check(f, "self_corrections", "Apply spoken corrections (\"at 3, I mean 4\" becomes \"at 4\"; \"scratch that\" drops the sentence before it)", r); r += 1
         self._check(f, "capitalize_first", "Capitalise the first letter", r); r += 1
@@ -391,6 +413,8 @@ class SettingsWindow(tk.Toplevel):
         self.ollama_status.grid(row=r, column=0, columnspan=2, sticky="w"); r += 1
         self._check(f, "llm_keep_loaded", "Keep the local model in memory (fastest: no 5-20 s wait after a pause; uses about "
                                           "2.5 GB of video memory)", r); r += 1
+        self._check(f, "polish_only_when_needed", "Only ask the AI when the text needs it (already clean sentences go in "
+                                                  "as heard: faster, and nothing can be reworded)", r); r += 1
         self._label(f, "Style", r)
         svar = self._var("polish_style")
         box = ttk.Frame(f); box.grid(row=r, column=1, sticky="w")
@@ -435,6 +459,158 @@ class SettingsWindow(tk.Toplevel):
         ttk.Button(box, text="Delete all", command=self._clear_history).pack(side="right")
         self._history_entries: list[dict] = []
         self.refresh_history()
+
+    def _build_snippets(self, f):
+        f.columnconfigure(0, weight=1)
+        f.rowconfigure(2, weight=1)
+        ttk.Label(f, text="Snippets: say a phrase, get a saved text", font=("Segoe UI", 11, "bold")).grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(f, text="A link, an address, a sign-off, a whole template with several lines. Say the phrase on its "
+                          "own to insert just the text, or inside a sentence (\"here is my calendar link\"). The text "
+                          "is inserted exactly as saved; the AI clean-up never touches it.",
+                  wraplength=640, justify="left", foreground="#aaa").grid(row=1, column=0, columnspan=2, sticky="w", pady=(0, 6))
+        self.snip_tree = ttk.Treeview(f, columns=("trigger", "text"), show="headings", selectmode="browse")
+        self.snip_tree.heading("trigger", text="When I say"); self.snip_tree.column("trigger", width=200, stretch=False)
+        self.snip_tree.heading("text", text="FreeFlow inserts"); self.snip_tree.column("text", width=460)
+        self.snip_tree.grid(row=2, column=0, sticky="nsew")
+        sb = ttk.Scrollbar(f, orient="vertical", command=self.snip_tree.yview); sb.grid(row=2, column=1, sticky="ns")
+        self.snip_tree.configure(yscrollcommand=sb.set)
+        self.snip_tree.bind("<Double-1>", lambda e: self._edit_snippet())
+        box = ttk.Frame(f); box.grid(row=3, column=0, columnspan=2, sticky="we", pady=(8, 0))
+        ttk.Button(box, text="Add…", command=lambda: self._snippet_dialog(None)).pack(side="left")
+        ttk.Button(box, text="Edit…", command=self._edit_snippet).pack(side="left", padx=6)
+        ttk.Button(box, text="Remove", command=self._remove_snippet).pack(side="left")
+        self.refresh_snippets()
+
+    def _snippets(self) -> list:
+        return [dict(s) for s in (self.cfg.get("snippets") or []) if isinstance(s, dict)]
+
+    def _store_snippets(self, items: list):
+        self.cfg["snippets"] = items
+        self.cfg.save()
+        self.refresh_snippets()
+
+    def refresh_snippets(self):
+        try:
+            self.snip_tree.delete(*self.snip_tree.get_children())
+            for i, s in enumerate(self._snippets()):
+                shown = " ⏎ ".join((s.get("text") or "").splitlines())
+                self.snip_tree.insert("", "end", iid=str(i), values=(s.get("trigger", ""), shown[:160]))
+        except (tk.TclError, AttributeError):
+            pass
+
+    def _edit_snippet(self):
+        sel = self.snip_tree.selection()
+        if sel:
+            self._snippet_dialog(int(sel[0]))
+        else:
+            self.status.configure(text="Select a snippet first")
+
+    def _remove_snippet(self):
+        sel = self.snip_tree.selection()
+        if not sel:
+            return
+        items = self._snippets()
+        del items[int(sel[0])]
+        self._store_snippets(items)
+
+    def _snippet_dialog(self, index):
+        items = self._snippets()
+        cur = items[index] if index is not None else {"trigger": "", "text": ""}
+        win = tk.Toplevel(self)
+        win.title("Snippet")
+        win.transient(self)
+        frm = ttk.Frame(win, padding=12)
+        frm.pack(fill="both", expand=True)
+        ttk.Label(frm, text="When I say (a few words):").pack(anchor="w")
+        trig = tk.StringVar(value=cur.get("trigger", ""))
+        e1 = ttk.Entry(frm, textvariable=trig, width=50)
+        e1.pack(anchor="w", pady=(2, 8), fill="x")
+        ttk.Label(frm, text="FreeFlow inserts:").pack(anchor="w")
+        body = tk.Text(frm, width=60, height=8, wrap="word", undo=True)
+        body.insert("1.0", cur.get("text", ""))
+        body.pack(fill="both", expand=True, pady=(2, 6))
+        msg = ttk.Label(frm, text="", foreground="#e07070")
+        msg.pack(anchor="w")
+
+        def ok():
+            trigger, text = " ".join(trig.get().split()), body.get("1.0", "end").rstrip("\n")
+            if not re.search(r"[A-Za-z0-9]", trigger) or not text.strip():
+                msg.configure(text="Both the phrase and the text are needed")
+                return
+            others = [s for i, s in enumerate(items) if i != index]
+            if any((s.get("trigger") or "").lower() == trigger.lower() for s in others):
+                msg.configure(text="There is already a snippet for that phrase")
+                return
+            entry = {"trigger": trigger, "text": text}
+            if index is None:
+                items.append(entry)
+            else:
+                items[index] = entry
+            self._store_snippets(items)
+            self.status.configure(text=f"Snippet saved: {trigger}")
+            win.destroy()
+        b = ttk.Frame(frm); b.pack(anchor="e", pady=(6, 0))
+        ttk.Button(b, text="Save", command=ok).pack(side="left")
+        ttk.Button(b, text="Cancel", command=win.destroy).pack(side="left", padx=6)
+        win.bind("<Escape>", lambda e: win.destroy())
+        e1.focus_set()
+        win.grab_set()
+
+    def _build_stats(self, f):
+        f.columnconfigure(0, weight=1)
+        self.stats_box = ttk.Frame(f)
+        self.stats_box.grid(row=0, column=0, sticky="nsew")
+        self.refresh_stats()
+
+    def refresh_stats(self):
+        """Words, pace, streak, the last two weeks and the apps - counts only, kept on this PC."""
+        try:
+            for child in self.stats_box.winfo_children():
+                child.destroy()
+            s = self.app.stats.summary()
+        except (tk.TclError, AttributeError):
+            return
+        box = self.stats_box
+        ttk.Label(box, text="Your dictation", font=("Segoe UI", 11, "bold")).grid(row=0, column=0, columnspan=4, sticky="w")
+        since = time.strftime("%d %b %Y", time.localtime(s["since"]))
+        ttk.Label(box, text=f"Since {since}, on {s['days_used']} days. Counts only - no text is kept here.",
+                  foreground="#888").grid(row=1, column=0, columnspan=4, sticky="w", pady=(0, 8))
+        saved = s["saved_minutes"]
+        tiles = [(f"{s['words']:,}", "words dictated"), (f"{s['wpm']:.0f}", "words per minute"),
+                 (f"{saved / 60:.1f} h" if saved >= 90 else f"{saved:.0f} min", "saved vs typing at 45 wpm"),
+                 (f"{s['streak']}", f"day streak (best {s['longest_streak']})"),
+                 (f"{s['dictations']:,}", "dictations"), (f"{s['minutes'] / 60:.1f} h", "spoken"),
+                 (f"{s['week_words']:,}", "words in the last 7 days"), (f"{s['today_words']:,}", "words today")]
+        for i, (big, small) in enumerate(tiles):
+            cell = ttk.Frame(box, padding=(0, 0, 28, 10))
+            cell.grid(row=2 + i // 4, column=i % 4, sticky="w")
+            ttk.Label(cell, text=big, font=("Segoe UI", 18, "bold")).pack(anchor="w")
+            ttk.Label(cell, text=small, foreground="#888").pack(anchor="w")
+        lower = ttk.Frame(box)
+        lower.grid(row=4, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        days = ttk.Frame(lower); days.pack(side="left", anchor="n", padx=(0, 40))
+        ttk.Label(days, text="Last 14 days", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
+        top = max([w for _d, w in s["last14"]] + [1])
+        for i, (label, words) in enumerate(s["last14"]):
+            ttk.Label(days, text=label, foreground="#888").grid(row=i + 1, column=0, sticky="w", padx=(0, 8))
+            bar = tk.Canvas(days, width=180, height=10, highlightthickness=0, bd=0, background=self._bg())
+            if words:
+                bar.create_rectangle(0, 1, max(2, int(180 * words / top)), 9, fill="#7B61FF", width=0)
+            bar.grid(row=i + 1, column=1, sticky="w")
+            ttk.Label(days, text=f"{words:,}" if words else "", foreground="#888").grid(row=i + 1, column=2, sticky="e", padx=(8, 0))
+        apps = ttk.Frame(lower); apps.pack(side="left", anchor="n")
+        ttk.Label(apps, text="Where the words went", font=("Segoe UI", 10, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
+        for i, (app, words, share) in enumerate(s["apps"]):
+            ttk.Label(apps, text=app).grid(row=i + 1, column=0, sticky="w", padx=(0, 12))
+            ttk.Label(apps, text=f"{words:,}", foreground="#888").grid(row=i + 1, column=1, sticky="e", padx=(0, 12))
+            ttk.Label(apps, text=f"{share * 100:.0f}%", foreground="#888").grid(row=i + 1, column=2, sticky="e")
+        ttk.Button(box, text="Refresh", command=self.refresh_stats).grid(row=5, column=0, sticky="w", pady=(12, 0))
+
+    def _bg(self) -> str:
+        try:
+            return ttk.Style().lookup("TFrame", "background") or "#1c1c1c"
+        except tk.TclError:
+            return "#1c1c1c"
 
     def _build_learning(self, f):
         f.columnconfigure(0, weight=1)
@@ -751,6 +927,8 @@ class SettingsWindow(tk.Toplevel):
         except ValueError:
             raise ValueError("sound volume must be a number between 0.05 and 1")
         data["hotkey"] = data["hotkey"].strip().lower()
+        for key in ("paste_last_hotkey", "copy_last_hotkey"):
+            data[key] = str(data.get(key, "")).strip().lower()
         data["cancel_key"] = data["cancel_key"].strip().lower()
         data["language"] = self.lang_combo.get().split(" - ")[0].strip() or "en"
         dev = self.dev_combo.get()
@@ -787,6 +965,11 @@ class SettingsWindow(tk.Toplevel):
             parse_combo(data["hotkey"])
             if data["cancel_key"]:
                 parse_combo(data["cancel_key"])
+            for key in ("paste_last_hotkey", "copy_last_hotkey"):
+                if data[key]:
+                    parse_combo(data[key])
+                    if data[key] == data["hotkey"]:
+                        raise ValueError("A shortcut cannot be the same as the dictation hotkey")
         except ValueError as e:
             messagebox.showerror("Settings", str(e), parent=self)
             return False

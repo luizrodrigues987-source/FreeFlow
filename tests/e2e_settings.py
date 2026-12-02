@@ -61,7 +61,18 @@ def driver():
         box["style_defaults"] = {k: v.get() for k, v in w._style_vars.items()}
         w._style_vars["chat"].set("Formal")
         w._style_vars["ai"].set("Same as above")
+        # the Snippets and Stats pages, and the extra shortcuts
+        w.select_tab("Snippets")
+        w._store_snippets([{"trigger": "my calendar link", "text": "https://cal.example.com/me\nSecond line"}])
+        box["snippets"] = (len(w.snip_tree.get_children()), a.cfg.get("snippets")[0]["trigger"])
+        w.select_tab("Stats")
+        w.update()
+        box["stats_widgets"] = len(w.stats_box.winfo_children())
+        w.v["paste_last_hotkey"].set("Ctrl+Alt+Shift+F10")
+        w.v["copy_last_hotkey"].set("")
         box["saved"] = w.save()
+        box["extras"] = sorted(a.hotkeys.extras)
+        box["paste_key"] = a.cfg.get("paste_last_hotkey")
         box["per_app"] = dict(a.cfg.get("polish_style_per_app"))
         a.ui(w.close)
         time.sleep(1.0)
@@ -89,6 +100,10 @@ ok = (box["normal"]["fits"] and box["normal"]["save_visible"] and box["laptop"][
       and box["laptop"]["formatting_taller_than_window"] and box["laptop"]["scrolls"]
       and box["style_defaults"] == {"chat": "Casual", "email": "Formal", "ai": "Light touch (punctuation only)",
                                     "document": "Same as above"}
-      and box["saved"] and box["per_app"] == {"chat": "formal", "email": "formal", "ai": "", "document": ""})
+      and box["saved"] and box["per_app"] == {"chat": "formal", "email": "formal", "ai": "", "document": ""}
+      and box.get("snippets") == (1, "my calendar link") and box.get("stats_widgets", 0) >= 10
+      and box.get("extras") == ["paste_last"] and box.get("paste_key") == "ctrl+alt+shift+f10")
+for k in ("snippets", "stats_widgets", "extras", "paste_key"):
+    print(f"{k}: {box.get(k)}")
 print("SETTINGS OK" if ok else "SETTINGS FAILED")
 sys.exit(0 if ok else 1)

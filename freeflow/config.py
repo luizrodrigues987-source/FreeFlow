@@ -30,6 +30,8 @@ DEFAULTS: dict = {
     "tap_threshold_ms": 350,
     "cancel_key": "esc",             # press while recording to discard
     "cancel_on_other_key": True,     # PTT: pressing another key while holding the hotkey cancels
+    "paste_last_hotkey": "alt+shift+z",   # insert the last dictation again where the cursor is ("" = off)
+    "copy_last_hotkey": "alt+shift+x",    # put the last dictation on the clipboard ("" = off)
     # --- Transcription ----------------------------------------------------
     "language": "en",                # ISO code or "auto"
     "engine": "local",               # local | openai | groq
@@ -45,7 +47,7 @@ DEFAULTS: dict = {
     # --- Audio ------------------------------------------------------------
     "input_device": "",              # "" = system default, else device name (substring) or index
     "min_audio_seconds": 0.35,
-    "max_record_seconds": 300,
+    "max_record_seconds": 1200,      # 20 minutes (was 5: see _MIGRATIONS)
     "save_last_recording": False,
     # --- Speaker muting ---------------------------------------------------
     "mute_output": True,
@@ -81,12 +83,18 @@ DEFAULTS: dict = {
     # --- Formatting -------------------------------------------------------
     "remove_fillers": True,
     "voice_commands": True,          # "new line" / "new paragraph" / "bullet point"
+    "spoken_punctuation": True,      # "comma", "question mark", "exclamation mark", "colon", "full stop" ...
+    "press_enter_command": False,    # a dictation ending in "press enter" sends itself (off: instructions end that way too)
+    "chat_no_final_period": False,   # chat apps: no full stop at the end of a message
+    "chat_lowercase": False,         # chat apps: all lower case
+    "snippets": [],                  # [{"trigger": "my calendar link", "text": "https://..."}] - may be several lines
     "auto_lists": True,              # "one ..., two ..., three ..." becomes a numbered list
     "capitalize_first": True,
     "self_corrections": True,        # "at 3, I mean 4" -> "at 4"; "scratch that" inside a dictation (by rule)
     "replacements": {},              # spoken phrase -> replacement text
     "polish": "auto",                # auto (local when available) | off | local | claude | openai
     "polish_style": "clean",         # clean | formal | casual | light
+    "polish_only_when_needed": True, # Whisper's text already clean (4 of 5 dictations): the model is not asked
     # style per kind of app ("" = polish_style): chat messages casual, e-mails formal, AI prompts untouched
     "polish_style_per_app": {"chat": "casual", "email": "formal", "ai": "light", "document": ""},
     "ollama_url": "http://127.0.0.1:11434",   # 127.0.0.1, not localhost: IPv6 fallback costs 2 s per request
@@ -115,6 +123,10 @@ DEFAULTS: dict = {
     "update_url": "https://github.com/luizrodrigues987-source/FreeFlow/releases/latest/download/FreeFlow-update-latest.zip",
     "update_page": "https://github.com/luizrodrigues987-source/FreeFlow/releases/latest",
 }
+
+
+# (key, old default, new default)
+_MIGRATIONS = [("max_record_seconds", 300, 1200)]
 
 
 class Config:
@@ -156,6 +168,11 @@ class Config:
                 if isinstance(stored, dict):
                     for k, v in stored.items():
                         self.data[k] = v
+                    for key, old, new in _MIGRATIONS:
+                        # every key is written to the file, so a better default never reaches an existing
+                        # installation by itself: a value that is still the OLD default moves to the new one
+                        if stored.get(key) == old:
+                            self.data[key] = new
                 log.info("Config loaded from %s", self.path)
             except FileNotFoundError:
                 log.info("No config file yet; using defaults")

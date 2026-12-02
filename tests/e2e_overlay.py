@@ -65,6 +65,11 @@ u.SetWindowPos(o._hwnd(), None, l1 + 1000, b1 - 80, 0, 0, 0x0001 | 0x0004 | 0x00
 pump(1.3); results.append(("moved the other way -> back", on(monitors[1], pos())))
 u.ShowWindow(o._hwnd(), 6); pump(1.3); results.append(("minimised -> restored", not u.IsIconic(o._hwnd())))
 results.append(("repeats logged once", o._repair_log.get("moved to", (0, 0))[1] >= 2))
+repairs = o.repairs                                  # the followed window is dragged to the other screen:
+w2.geometry(f"300x200+{l1 + 300}+{t1 + 300}")        # the pill goes after it, and that is not a "repair"
+pump(1.6)
+results.append(("dragged window is followed, not 'restored'",
+                on(monitors[0], pos()) and o.repairs == repairs and o.follows >= 1))
 o.set_mode("popup"); o.hide(); pump(0.3)
 o.follow(h1); o.show("listening"); pump(0.1)
 results.append(("popup appears in place at once", on(monitors[0], pos())))

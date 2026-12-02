@@ -73,7 +73,13 @@ into whatever app has the cursor.
   messages (Slack, Discord, Teams) casual, e-mails and CRM notes (Gmail, Outlook, HubSpot) formal,
   messages to AI assistants (Claude, ChatGPT, code editors) a light touch - punctuation and fillers only,
   every word kept - and everything else the general style.
+  The model is only asked when there is something to do: Whisper already writes punctuation and
+  capitals, so a short, properly punctuated dictation with no stutter, false start, list or open
+  correction (about four out of five) goes in as heard - faster, and nothing can be reworded
+  (Settings > Formatting > "Only ask the AI when the text needs it"; the formal style always asks).
+  In the light style the check below is absolute: no word may be added, swapped or dropped.
   Every result is checked before use: a rewrite that changes the length a lot, drops content words,
+  moves words around,
   adds words of its own (an answer to a question you dictated, a preamble, "please", "let me know", a
   sign-off), changes a number, a name, a negation ("don't need" -> "need") or who is speaking, or turns a
   question into a statement, is discarded and the plain transcript is used. The model is only told what
@@ -146,6 +152,29 @@ into whatever app has the cursor.
   that. It's called Keyboard." becomes "This book is called Keyboard.").
 - **Copy last dictation** (tray menu): the last dictation goes on the clipboard again, for when it landed
   in the wrong place.
+- **Paste last / copy last by shortcut**: `Alt+Shift+Z` inserts the last dictation again where the cursor is
+  now, `Alt+Shift+X` puts it on the clipboard. Change them or clear them under Settings > General.
+- **Mouse buttons as the hotkey**: `mouse3` (the wheel button), `mouse4` and `mouse5` (the side buttons) can
+  be the dictation hotkey or one of the shortcuts, alone or with a key (`mouse4`, `ctrl+mouse5`); "Record
+  keys…" picks them up too. A button used this way no longer does its usual job (Back / Forward). The
+  mouse hook that this needs is only installed while a mouse button is actually in use.
+- **Spoken punctuation**: "comma", "question mark", "exclamation mark / point", "colon", "semicolon",
+  "full stop" and - only where it cannot be a noun - "period" become the mark ("Yes, exclamation mark."
+  -> "Yes!"). A sentence about a mark keeps the word ("remove the comma", "the billing period", "we're not
+  doing it, period").
+- **"Press enter"** (off by default, Settings > Formatting): a dictation that ends with "press enter" is
+  inserted without those words and sent with the Enter key. "Type your name and press enter" is an
+  instruction and stays as it is.
+- **Chat endings** (off by default): in chat apps the final full stop can be left out and the message
+  written in lower case. Only capitals and that one mark change, never a word.
+- **Snippets** (Settings > Snippets): say a phrase, get a saved text - a link, an address, a template of
+  several lines. The phrase alone inserts just the text; inside a sentence it is replaced in place. The
+  text is inserted after the AI clean-up, so it always arrives exactly as saved.
+- **Undo the AI clean-up** (tray menu): puts the last dictation back the way it was heard. If you typed
+  since, the text as heard goes on the clipboard instead.
+- **Statistics** (Settings > Stats, tray menu): words dictated, words per minute, time saved against
+  typing, streak, the last 14 days and the apps the words went to. Counts only, kept on this PC.
+- Dictations can be up to 20 minutes long (Settings > General > "Max recording").
 - Tray icon, history, start-with-Windows, crash-safe unmuting.
 
 ## Running it
@@ -237,6 +266,8 @@ including the CUDA libraries. The speech model (about 1.6 GB) is downloaded auto
 | `freeflow/editwatch.py` | watches the text box after an insertion (UI Automation) and learns words fixed by typing |
 | `freeflow/context.py`, `commonwords.py` | names and topic words of the window in front: a backup for doubtful words, confirmed by a second listen |
 | `freeflow/llm.py` | AI clean-up (local Ollama, Claude, OpenAI), its checks, style per kind of app |
+| `freeflow/selfcorrect.py` | spoken self-corrections by rule ("at 3, I mean 4") |
+| `freeflow/stats.py` | usage statistics (counts only, `stats.json`) |
 | `freeflow/updater.py`, `signing.py` | signed code updates from the GitHub release (Ed25519) |
 | `freeflow/inject.py` | clipboard paste or keystroke typing into the focused app |
 | `freeflow/overlay.py`, `tray.py`, `settings_ui.py` | UI |

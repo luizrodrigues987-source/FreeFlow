@@ -212,6 +212,7 @@ class Overlay:
         self._give_focus_back(previous_fg)
         self.root.after(1, lambda: self._give_focus_back(previous_fg))
         self.repairs = 0
+        self.follows = 0                 # times the guard went after the followed window (no repair)
         self._repair_log: dict = {}
         self._last_top = 0.0
         self.win.after(GUARD_MS, self._guard)
@@ -307,12 +308,21 @@ class Overlay:
                     and flags.value & 0x02 and alpha.value == 0:
                 fixed.append("transparent")
             w, h = max(2, int(round(self._cur_w))), max(2, int(round(self._cur_h)))
+            # the window it follows was dragged to the other screen (or closed, or it is the desktop and the
+            # mouse changed screens): going after it is following, not a repair - nothing was wrong
+            followed = monitor_of(self.follow_hwnd) != self._monitor
             x, y = self._target_xy(w, h)
             r = wt.RECT()
+            now = time.time()
             if user32.GetWindowRect(hwnd, ctypes.byref(r)) and not user32.IsIconic(hwnd) \
                     and (abs(r.left - x) > 2 or abs(r.top - y) > 2):
+                if followed and not fixed:
+                    self._move(w, h, x, y)
+                    user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE)
+                    self._last_top = now
+                    self.follows += 1
+                    return
                 fixed.append(f"moved to {r.left},{r.top}")
-            now = time.time()
             if fixed:
                 if "minimised" in fixed or "hidden" in fixed:
                     user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
